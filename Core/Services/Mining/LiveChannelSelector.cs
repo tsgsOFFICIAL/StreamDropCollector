@@ -76,7 +76,14 @@ namespace Core.Services.Mining
             if (string.IsNullOrWhiteSpace(preferredLogin))
                 return logins;
 
-            return new[] { preferredLogin }
+            // The preferred login must be one of the directory logins: a remembered streamer that has dropped out of the
+            // directory (e.g. Kick stopped listing them as drops-enabled) is still live in the right category, yet earns no
+            // drop progress. Prepending it unconditionally kept the miner on such a streamer indefinitely.
+            string? match = logins.FirstOrDefault(l => string.Equals(l, preferredLogin, StringComparison.OrdinalIgnoreCase));
+            if (match == null)
+                return logins;
+
+            return new[] { match }
                 .Concat(logins.Where(l => !string.Equals(l, preferredLogin, StringComparison.OrdinalIgnoreCase)));
         }
     }
