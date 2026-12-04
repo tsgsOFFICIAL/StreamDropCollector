@@ -16,6 +16,12 @@ namespace Core.Models
         /// <summary>Gets a value indicating whether this is the daily challenge.</summary>
         public bool IsDaily => string.Equals(Recurrence, "daily", StringComparison.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Gets a key naming this challenge in its current window. Kick reuses the same id for every daily/weekly
+        /// repeat, so the window end tells one day's reward apart from the next.
+        /// </summary>
+        public string WindowKey => $"{Id}@{WindowEndsAt?.UtcTicks.ToString() ?? "-"}";
+
         /// <summary>Gets a value indicating whether the challenge has been claimed already.</summary>
         public bool IsClaimed => string.Equals(Status, "claimed", StringComparison.OrdinalIgnoreCase);
 

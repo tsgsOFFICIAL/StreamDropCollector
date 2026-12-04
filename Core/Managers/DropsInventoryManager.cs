@@ -1747,13 +1747,15 @@ namespace Core.Managers
                     bool claimedAny = false;
                     foreach (KickChallenge challenge in challenges.Where(c => c.IsClaimable))
                     {
-                        int attempts = _kickClaimAttempts.GetValueOrDefault(challenge.Id);
+                        // Counted per window: Kick reuses the challenge id for every daily/weekly repeat.
+                        int attempts = _kickClaimAttempts.GetValueOrDefault(challenge.WindowKey);
                         if (attempts >= KickDailyMaxClaimAttempts)
                             continue;
 
-                        _kickClaimAttempts[challenge.Id] = attempts + 1;
+                        _kickClaimAttempts[challenge.WindowKey] = attempts + 1;
                         if (await KickDailyRewardClient.ClaimAsync(host, challenge))
                         {
+                            _kickClaimAttempts.Remove(challenge.WindowKey);
                             AppLogger.Info("KickDaily", $"Claimed Kick reward '{challenge.Name}'.");
                             claimedAny = true;
                         }
@@ -1765,7 +1767,7 @@ namespace Core.Managers
                             await KickDailyRewardClient.FetchStreakDaysAsync(host),
                             await KickDailyRewardClient.FetchDailyAsync(host));
                     }
-                    else if (challenges.Any(c => c.IsClaimable && _kickClaimAttempts.GetValueOrDefault(c.Id) < KickDailyMaxClaimAttempts))
+                    else if (challenges.Any(c => c.IsClaimable && _kickClaimAttempts.GetValueOrDefault(c.WindowKey) < KickDailyMaxClaimAttempts))
                         _lastKickDailyCheck = DateTime.MinValue;
                 }
                 catch (Exception ex)
