@@ -1070,8 +1070,12 @@ namespace UI.Views
                 // Kick directory discovery), and WaitForNavigationCoreAsync dereferences it.
                 await EnsureInitializedCoreAsync();
                 string forcedUrl = $"{url}{(url.Contains('?') ? "&" : "?")}forceReload={DateTimeOffset.Now.ToUnixTimeMilliseconds()}";
+
+                // Subscribe before navigating: an offline navigation can fail instantly, and a completion that fires
+                // before the handler is attached would leave this await (and the UI lock) hanging forever.
+                Task navigation = WaitForNavigationCoreAsync(NavigationTimeout);
                 WebView.Source = new Uri(forcedUrl);
-                await WaitForNavigationCoreAsync();
+                await navigation;
                 await WaitForDomReadyCoreAsync();
             });
         /// <summary>
@@ -1251,9 +1255,11 @@ namespace UI.Views
         /// <returns>A task that completes when the next navigation has finished. The task completes successfully when navigation
         /// is complete.</returns>
         public Task WaitForNavigationAsync() =>
-            RunOnUiAsync(WaitForNavigationCoreAsync);
+            RunOnUiAsync(() => WaitForNavigationCoreAsync());
 
-        private async Task WaitForNavigationCoreAsync()
+        private static readonly TimeSpan NavigationTimeout = TimeSpan.FromSeconds(30);
+
+        private async Task WaitForNavigationCoreAsync(TimeSpan? timeout = null)
         {
             await EnsureInitializedCoreAsync();
 
@@ -1267,7 +1273,23 @@ namespace UI.Views
             }
 
             core.NavigationCompleted += handler;
-            await tcs.Task;
+
+            if (timeout is not { } limit)
+            {
+                await tcs.Task;
+                return;
+            }
+
+            try
+            {
+                await tcs.Task.WaitAsync(limit);
+            }
+            catch (TimeoutException)
+            {
+                // Typically no connection. Carry on instead of holding the UI lock forever; callers re-check the page.
+                core.NavigationCompleted -= handler;
+                AppLogger.Warn("WebViewNav", $"Navigation did not complete within {limit.TotalSeconds:F0}s; continuing.");
+            }
         }
         /// <summary>
         /// Asynchronously waits until the web view's DOM is fully loaded and ready for interaction.

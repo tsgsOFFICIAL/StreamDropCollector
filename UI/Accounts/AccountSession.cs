@@ -729,6 +729,7 @@ namespace UI.Accounts
                     case "Starting": StatusText = "Starting"; StatusDetails = "Finding streams to mine"; break;
                     case "Evaluating": StatusText = "Evaluating"; StatusDetails = "Checking streams for drops eligibility"; break;
                     case "Mining": StatusText = "Mining"; StatusDetails = "Mining streams to earn drops"; break;
+                    case "Offline": StatusText = "Offline"; StatusDetails = "Connection lost, waiting for it to return"; break;
                     case "Retrying": StatusText = "Retrying"; StatusDetails = "Finding a stream failed, trying again in a few minutes"; break;
                 }
             });

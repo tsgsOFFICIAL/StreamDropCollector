@@ -450,6 +450,8 @@ namespace Core.Managers
             UISettingsManager.Instance.MineRewardCampaignsChanged += OnMineRewardCampaignsChanged;
             UISettingsManager.Instance.HeadOnlyMiningChanged += OnHeadOnlyMiningChanged;
             _twitchHelixService.Authenticated += OnTwitchHelixAuthenticated;
+            ConnectivityMonitor.Instance.ConnectionLost += OnConnectionLost;
+            ConnectivityMonitor.Instance.ConnectionRestored += OnConnectionRestored;
 
             _liveProgressTimer.Elapsed += OnLiveProgressTick;
             _liveProgressTimer.AutoReset = true;
@@ -1286,6 +1288,8 @@ namespace Core.Managers
             UISettingsManager.Instance.HeadOnlyMiningChanged -= OnHeadOnlyMiningChanged;
             _twitchHelixService.Authenticated -= OnTwitchHelixAuthenticated;
             _twitchHelixService.SnapshotsChanged -= OnTwitchHelixSnapshotsChanged;
+            ConnectivityMonitor.Instance.ConnectionLost -= OnConnectionLost;
+            ConnectivityMonitor.Instance.ConnectionRestored -= OnConnectionRestored;
 
             _recheckTimer?.Stop();
             _recheckTimer?.Dispose();
@@ -1300,6 +1304,69 @@ namespace Core.Managers
 
             UpdateTwitchMinedChannelWatcher(null);
             UseHelixWatcher = false;
+        }
+
+        private int _awaitingConnection;
+
+        /// <summary>
+        /// Called when the connection drops: abandons the running selection (which would otherwise hang on dead
+        /// requests while holding the mining lock) and parks the miner until <see cref="OnConnectionRestored"/>.
+        /// </summary>
+        private void OnConnectionLost()
+        {
+            if (_isPaused)
+                return;
+
+            bool wasActive = _recheckTimer != null
+                || _currentKickLogin != null
+                || _currentTwitchLogin != null
+                || _startMiningLock.CurrentCount == 0;
+            if (!wasActive)
+                return;
+
+            AppLogger.Warn("Miner", "Connection lost; suspending mining until it returns.");
+            Interlocked.Exchange(ref _awaitingConnection, 1);
+
+            _startMiningCts?.Cancel();
+            _recheckTimer?.Stop();
+            // Offline, every channel looks "not live"; the health check would only force pointless re-evaluations.
+            _streamHealthMonitor.Stop();
+
+            MinerStatusChanged?.Invoke("Offline");
+        }
+
+        /// <summary>
+        /// Called when the connection is back: restarts stream selection if mining was suspended by a loss.
+        /// </summary>
+        private async void OnConnectionRestored()
+        {
+            if (Volatile.Read(ref _awaitingConnection) == 0)
+                return;
+
+            try
+            {
+                // Let DNS, DHCP and the VPN/wifi stack settle before hitting Kick again.
+                await Task.Delay(TimeSpan.FromSeconds(3));
+
+                if (_isPaused || !ConnectivityMonitor.Instance.IsOnline)
+                    return; // Dropped again; the flag stays set for the next restore.
+
+                if (Interlocked.Exchange(ref _awaitingConnection, 0) == 0)
+                    return;
+
+                AppLogger.Info("Miner", "Connection restored; restarting mining.");
+                await StartMiningStreams(true);
+            }
+            catch (OperationCanceledException ex)
+            {
+                AppLogger.Warn("Miner", $"Restart after reconnect canceled: {ex.Message}");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("Miner", "Restart after reconnect failed; retrying in 5 minutes.", ex);
+                MinerStatusChanged?.Invoke("Retrying");
+                ScheduleRecheck(FailedStartRetryDelayMs);
+            }
         }
 
         /// <summary>
@@ -1417,13 +1484,13 @@ namespace Core.Managers
                 if (!restartedInternally && TwitchWebView is not null)
                 {
                     AppLogger.Debug("TwitchMining", "StartMiningStreams preloading general-drop directories before campaign selection.");
-                    await _twitchLiveChannelApi.PreloadGeneralDropDirectoriesAsync(campaignSnapshot, token);
+                    await _twitchLiveChannelApi.PreloadGeneralDropDirectoriesAsync(campaignSnapshot, token).WaitAsync(token);
                 }
 
                 if (!restartedInternally && KickWebView is not null)
                 {
                     AppLogger.Debug("KickMining", "StartMiningStreams preloading general-drop directories before campaign selection.");
-                    await _kickLiveChannelApi.PreloadGeneralDropDirectoriesAsync(campaignSnapshot, token);
+                    await _kickLiveChannelApi.PreloadGeneralDropDirectoriesAsync(campaignSnapshot, token).WaitAsync(token);
                 }
 
                 MiningOrchestratorResult result = await _miningOrchestrator.RunAsync(
@@ -1460,7 +1527,7 @@ namespace Core.Managers
                     ApplyTwitchServerProgress,
                     IsTwitchCampaignCoolingDown,
                     () => Application.Current.Dispatcher.Invoke(() => ActiveCampaigns.ToList()),
-                    token);
+                    token).WaitAsync(token);
 
                 // A platform that was streaming but has nothing selected now must stop playing (and earning watch time).
                 if (!token.IsCancellationRequested)
