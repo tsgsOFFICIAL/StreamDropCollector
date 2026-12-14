@@ -159,6 +159,7 @@ namespace UI.Accounts
             Sessions.Remove(session);
             session.ModelChanged -= OnSessionModelChanged;
             session.Dispose();
+            session.ForgetTwitchAppAuth();
             Save();
             OnPropertyChanged(nameof(MinerStatus));
 

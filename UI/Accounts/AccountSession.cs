@@ -10,6 +10,7 @@ using Core.Logging;
 using Core.Managers;
 using Core.Models;
 using Core.Services;
+using Core.Services.Twitch;
 using UI.Diagnostics;
 using UI.Models;
 using UI.Views;
@@ -30,6 +31,11 @@ namespace UI.Accounts
         private readonly ILoginService _loginService;
         private CancellationTokenSource? _currentLoadCts;
         private TwitchGqlService? _gqlService;
+        private readonly TwitchAppAuth _appAuth;
+        private bool _appAuthDeclined;
+
+        /// <summary>One approval window at a time, across all accounts.</summary>
+        private static readonly SemaphoreSlim AppAuthGate = new(1, 1);
         private bool _loadScheduled;
         private bool _disposed;
 
@@ -37,6 +43,7 @@ namespace UI.Accounts
         public AccountSession(AccountModel model)
         {
             Model = model;
+            _appAuth = new TwitchAppAuth(model.Id);
 
             bool isTwitch = model.Platform == Platform.Twitch;
             string platformName = isTwitch ? "Twitch" : "Kick";
@@ -295,7 +302,7 @@ namespace UI.Accounts
 
             if (IsTwitch)
             {
-                _gqlService = new TwitchGqlService(_host);
+                _gqlService = new TwitchGqlService(_host, appAuth: _appAuth);
                 Engine.InitializeWebViews(_host, null);
             }
             else
@@ -554,8 +561,61 @@ namespace UI.Accounts
             else
                 new KickLoginWindow(Model).ShowDialog();
 
+            // A fresh login is a fresh chance to approve app access after dismissing it earlier.
+            _appAuthDeclined = false;
             await ValidateAsync();
         }
+
+        /// <summary>
+        /// Asks the user to approve Twitch app access when this account has none. Once dismissed it is not asked again
+        /// until the next start or login; drops then load through the web client.
+        /// </summary>
+        private async Task EnsureTwitchAppAuthAsync()
+        {
+            await AppAuthGate.WaitAsync();
+            try
+            {
+                HiddenWebViewHost? host = _host;
+                if (!IsTwitch || !IsConnected || _appAuthDeclined || _disposed || host == null)
+                    return;
+
+                string? webToken = await host.GetCookieValueAsync("https://twitch.tv", "auth-token");
+                if (string.IsNullOrEmpty(webToken))
+                    return;
+
+                webToken = webToken.ToLower();
+                if ((await _appAuth.GetCredentialsAsync(webToken)).State != TwitchAppAuthState.NotAuthorized)
+                    return;
+
+                bool approved = await _appAuth.AuthorizeAsync(webToken, url =>
+                {
+                    TwitchAppAuthWindow window = new(url, Model);
+                    window.ShowDialog();
+                    return Task.FromResult(window.AccessToken);
+                });
+
+                if (approved)
+                {
+                    AppLogger.Info("Accounts", $"{Model.DisplayName} authorized the Twitch app client.");
+                }
+                else
+                {
+                    _appAuthDeclined = true;
+                    AppLogger.Warn("Accounts", $"{Model.DisplayName} did not authorize the Twitch app client; using the web client.");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("Accounts", $"Twitch app authorization failed for {Model.DisplayName}: {ex.Message}");
+            }
+            finally
+            {
+                AppAuthGate.Release();
+            }
+        }
+
+        /// <summary>Deletes the account's stored Twitch app authorization.</summary>
+        public void ForgetTwitchAppAuth() => _appAuth.Forget();
 
         /// <summary>
         /// Schedules a debounced campaign load, ensuring rapid triggers produce a single load.
@@ -591,6 +651,11 @@ namespace UI.Accounts
         {
             if (!Enabled || _disposed)
                 return;
+
+            // Before anything is paused or fetched: mining carries on while the window is open, and the first load
+            // already uses the app client.
+            if (IsTwitch && IsConnected)
+                await EnsureTwitchAppAuthAsync();
 
             _currentLoadCts?.Cancel();
             await _loadSemaphore.WaitAsync();
