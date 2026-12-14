@@ -1,0 +1,98 @@
+name: Feature Build
+
+on:
+    push:
+        branches: ["feature/**"]
+
+concurrency:
+    group: feature-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    build:
+        runs-on: windows-latest
+        permissions:
+            contents: write
+
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v4
+
+            - name: Setup .NET
+              uses: actions/setup-dotnet@v4
+              with:
+                  dotnet-version: "10.0.x"
+
+            - name: Set feature version
+              id: vars
+              env:
+                  BRANCH: ${{ github.ref_name }}
+              run: |
+                  $sha = "${{ github.sha }}".Substring(0, 7)
+                  [xml]$xml = Get-Content UI/UI.csproj
+                  $baseVersion = $xml.Project.PropertyGroup.FileVersion | Select-Object -First 1
+                  if (-not $baseVersion) { $baseVersion = "1.0.0" }
+                  # Slashes and other symbols aren't safe in a tag, version string or file name
+                  $slug = ($env:BRANCH -replace '^feature/', '') -replace '[^0-9A-Za-z-]', '-'
+                  echo "tag=feature-$slug" >> $env:GITHUB_OUTPUT
+                  echo "sha_short=$sha" >> $env:GITHUB_OUTPUT
+                  echo "base_version=$baseVersion" >> $env:GITHUB_OUTPUT
+                  echo "feature_version=$baseVersion-feature.$slug.$sha" >> $env:GITHUB_OUTPUT
+
+            - name: Publish (Self-Contained)
+              run: >
+                  dotnet publish UI/UI.csproj
+                  -c Release
+                  -r win-x64
+                  -p:SelfContained=true
+                  -p:FileVersion=${{ steps.vars.outputs.base_version }}
+                  -p:InformationalVersion=${{ steps.vars.outputs.feature_version }}
+                  -p:IncludeSourceRevisionInInformationalVersion=false
+                  -o publish/self-contained/
+
+            - name: Publish (Framework-Dependent)
+              run: >
+                  dotnet publish UI/UI.csproj
+                  -c Release
+                  -r win-x64
+                  -p:SelfContained=false
+                  -p:FileVersion=${{ steps.vars.outputs.base_version }}
+                  -p:InformationalVersion=${{ steps.vars.outputs.feature_version }}
+                  -p:IncludeSourceRevisionInInformationalVersion=false
+                  -o publish/framework-dependent/
+
+            - name: Zip (Self-Contained)
+              run: Compress-Archive -Path publish/self-contained/* -DestinationPath StreamDropCollector-${{ steps.vars.outputs.tag }}-self-contained.zip
+
+            - name: Zip (Framework-Dependent)
+              run: Compress-Archive -Path publish/framework-dependent/* -DestinationPath StreamDropCollector-${{ steps.vars.outputs.tag }}-framework-dependent.zip
+
+            - name: Install Inno Setup
+              run: choco install innosetup -y --no-progress
+
+            - name: Build installer
+              run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" Installer\StreamDropCollector.iss'
+
+            - name: Delete existing feature release
+              run: gh release delete ${{ steps.vars.outputs.tag }} --yes --cleanup-tag
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              continue-on-error: true
+
+            - name: Create feature release
+              shell: pwsh
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  BRANCH: ${{ github.ref_name }}
+              run: |
+                  $tag = "${{ steps.vars.outputs.tag }}"
+                  $installer = Get-ChildItem "publish/installer/*.exe" | Select-Object -First 1 -ExpandProperty FullName
+                  # --target keeps the tag on this commit; without it GitHub would tag master
+                  gh release create $tag `
+                    "StreamDropCollector-$tag-self-contained.zip" `
+                    "StreamDropCollector-$tag-framework-dependent.zip" `
+                    "$installer" `
+                    --target "${{ github.sha }}" `
+                    --title "Feature Build: $env:BRANCH (${{ steps.vars.outputs.feature_version }})" `
+                    --notes "Test build from commit ${{ steps.vars.outputs.sha_short }} on $env:BRANCH. Not a stable release." `
+                    --prerelease
