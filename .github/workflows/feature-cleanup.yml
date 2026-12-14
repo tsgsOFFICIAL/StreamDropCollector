@@ -1,0 +1,22 @@
+name: Feature Cleanup
+
+# Delete events only run the copy of this file on the default branch
+on: delete
+
+jobs:
+    cleanup:
+        if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'feature/')
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+
+        steps:
+            - name: Delete the branch's release
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  GH_REPO: ${{ github.repository }}
+                  BRANCH: ${{ github.event.ref }}
+              run: |
+                  # Must match the tag name built in feature.yml
+                  slug=$(printf '%s' "${BRANCH#feature/}" | sed 's/[^0-9A-Za-z-]/-/g')
+                  gh release delete "feature-$slug" --yes --cleanup-tag
