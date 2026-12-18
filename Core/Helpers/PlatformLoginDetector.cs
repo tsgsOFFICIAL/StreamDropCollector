@@ -20,7 +20,7 @@ namespace Core.Helpers
         public const string TwitchHelixAuthCompleteUrl = "https://www.twitch.tv/settings/connections";
 
         // Elements present in the platform header once it has rendered, whether or not the user is logged in.
-        private const string KickHeaderRenderedSelector = "[data-testid='navbar-search']";
+        private const string KickHeaderRenderedSelector = "[data-testid='navbar-search'], [data-testid='sidebar-home']";
         private const string TwitchHeaderRenderedSelector = "[data-a-target='top-nav-container']";
         private const string KickSignUpSelector = "[data-testid='sign-up']";
 
