@@ -5,6 +5,7 @@ using System.Net.Http;
 using Core.Interfaces;
 using Core.Managers;
 using Core.Logging;
+using Core.Services.Twitch;
 using System.Text;
 using System.Net;
 using System.IO;
@@ -26,6 +27,17 @@ namespace Core.Services
         private string? _accessToken;
         private string? _userId;
         private DateTimeOffset? _headersCapturedAtUtc;
+
+        // Set while requests are made as the Twitch Android app; otherwise the captured web headers above are used.
+        private readonly TwitchAppAuth? _appAuth;
+        private TwitchAppCredentials? _app;
+        private DateTimeOffset _appSuspendedUntilUtc;
+
+        /// <summary>How long the web client is used after a dashboard load failed with the app client.</summary>
+        private static readonly TimeSpan _appSuspension = TimeSpan.FromHours(1);
+
+        private bool HasCredentials => _app != null ||
+            (!string.IsNullOrEmpty(_clientId) && !string.IsNullOrEmpty(_integrityToken) && !string.IsNullOrEmpty(_accessToken));
 
         // "campaignId#rewardId" of every claim Twitch accepted this session.
         private readonly HashSet<string> _acceptedClaims = new(StringComparer.Ordinal);
@@ -51,9 +63,11 @@ namespace Core.Services
         /// </summary>
         /// <param name="host">WebView host for Twitch login and integrity header capture.</param>
         /// <param name="httpClient">Optional HTTP client; a default instance is created when null.</param>
-        public TwitchGqlService(IWebViewHost host, HttpClient? httpClient = null)
+        /// <param name="appAuth">The account's Android app authorization; when usable, no integrity token is needed.</param>
+        public TwitchGqlService(IWebViewHost host, HttpClient? httpClient = null, TwitchAppAuth? appAuth = null)
         {
             _host = host;
+            _appAuth = appAuth;
             _httpClient = httpClient ?? new HttpClient(new HttpClientHandler
             {
                 AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
@@ -79,6 +93,9 @@ namespace Core.Services
         /// <exception cref="InvalidOperationException">Thrown if the Client-Integrity token cannot be captured from the HTTP headers.</exception>
         private async Task RefreshHeadersAsync(CancellationToken ct = default)
         {
+            if (await TryUseAppClientAsync(rejectedToken: null, ct))
+                return;
+
             const int maxAttempts = 10;
             const int baseDelayMs = 5 * 1000; // Start with 5s delay on retry
 
@@ -148,6 +165,79 @@ namespace Core.Services
 
             // All attempts failed
             throw new InvalidOperationException($"Failed to refresh headers after {maxAttempts} attempts. Last capture likely poisoned or page didn't trigger GQL requests.");
+        }
+
+        /// <summary>
+        /// Switches to the Android app client when the account has a usable authorization for it.
+        /// </summary>
+        private async Task<bool> TryUseAppClientAsync(string? rejectedToken, CancellationToken ct)
+        {
+            if (_appAuth == null || DateTimeOffset.UtcNow < _appSuspendedUntilUtc)
+            {
+                _app = null;
+                return false;
+            }
+
+            string? webToken = await _host.GetCookieValueAsync("https://twitch.tv", "auth-token");
+            if (string.IsNullOrEmpty(webToken))
+            {
+                _app = null;
+                return false;
+            }
+
+            // Assigned only once the answer is in, so a request sent meanwhile keeps the headers it had.
+            (TwitchAppAuthState state, TwitchAppCredentials? credentials) = await _appAuth.GetCredentialsAsync(webToken.ToLower(), rejectedToken, ct);
+            _app = credentials;
+
+            if (_app == null)
+                AppLogger.Info("TwitchGql", $"App client not used ({state}); using the web client with an integrity token.");
+
+            return _app != null;
+        }
+
+        /// <summary>
+        /// Posts a GQL payload with the headers of whichever client is active. When Twitch refuses the app token it is
+        /// checked again; the request is only resent if it turns out to still be valid.
+        /// </summary>
+        private async Task<HttpResponseMessage> SendGqlAsync(JsonArray payload, string context, CancellationToken ct)
+        {
+            HttpResponseMessage response = await SendGqlOnceAsync(payload, context, ct);
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized && _app is { } rejected &&
+                await TryUseAppClientAsync(rejected.AccessToken, ct))
+                response = await SendGqlOnceAsync(payload, context, ct);
+
+            return response;
+        }
+
+        private async Task<HttpResponseMessage> SendGqlOnceAsync(JsonArray payload, string context, CancellationToken ct)
+        {
+            using HttpRequestMessage request = new(HttpMethod.Post, "https://gql.twitch.tv/gql")
+            {
+                Content = JsonContent.Create(payload)
+            };
+
+            if (_app is { } app)
+            {
+                request.Headers.TryAddWithoutValidation("Client-ID", TwitchAppAuth.ClientId);
+                request.Headers.TryAddWithoutValidation("Authorization", $"OAuth {app.AccessToken}");
+                request.Headers.TryAddWithoutValidation("X-Device-Id", app.DeviceId);
+                request.Headers.TryAddWithoutValidation("User-Agent", TwitchAppAuth.UserAgent);
+                AppLogger.Debug("TwitchGql", $"[{context}] Sending GQL request as the Android app.");
+            }
+            else
+            {
+                request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
+                request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
+                request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
+
+                if (!string.IsNullOrEmpty(_deviceId))
+                    request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
+
+                LogOutgoingRequest(context);
+            }
+
+            return await _httpClient.SendAsync(request, ct);
         }
 
         /// <summary>
@@ -401,19 +491,7 @@ namespace Core.Services
             };
 
             // Step 2. Send the request
-            using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
-            {
-                Content = JsonContent.Create(payload)
-            };
-            request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-            request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-            request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-            if (!string.IsNullOrEmpty(_deviceId))
-                request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-            LogOutgoingRequest("ClaimDrop");
-            HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+            HttpResponseMessage response = await SendGqlAsync(payload, "ClaimDrop", ct);
             string jsonText = await response.Content.ReadAsStringAsync(ct);
 
             if (!response.IsSuccessStatusCode || jsonText.Contains("\"errors\""))
@@ -475,20 +553,7 @@ namespace Core.Services
 
             JsonArray payload = BuildDashboardPayload(inventoryHash, dashboardHash);
 
-            using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
-            {
-                Content = JsonContent.Create(payload)
-            };
-
-            request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-            request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-            request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-            if (!string.IsNullOrEmpty(_deviceId))
-                request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-            LogOutgoingRequest("QueryFullDropsDashboard initial");
-            HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+            HttpResponseMessage response = await SendGqlAsync(payload, "QueryFullDropsDashboard initial", ct);
             string jsonText = await response.Content.ReadAsStringAsync(ct);
 
             // print the raw response so verbose logs can show what Inventory's dropCampaignsInProgress/
@@ -504,20 +569,7 @@ namespace Core.Services
                 inventoryHash = await GetPersistedQueryHashAsync("Inventory", ct, "https://www.twitch.tv/drops/inventory", allowCached: false);
                 payload = BuildDashboardPayload(inventoryHash, dashboardHash);
 
-                using HttpRequestMessage newRequest = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
-                {
-                    Content = JsonContent.Create(payload)
-                };
-
-                newRequest.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                newRequest.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                newRequest.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-                if (!string.IsNullOrEmpty(_deviceId))
-                    newRequest.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                LogOutgoingRequest("QueryFullDropsDashboard retry");
-                response = await _httpClient.SendAsync(newRequest, ct);
+                response = await SendGqlAsync(payload, "QueryFullDropsDashboard retry", ct);
                 jsonText = await response.Content.ReadAsStringAsync(ct);
 
                 AppLogger.Debug("TwitchGql", $"[QueryFullDropsDashboard retry] Response body: {jsonText}");
@@ -525,6 +577,15 @@ namespace Core.Services
                 if (!HasUsableDashboardData(jsonText))
                 {
                     AppLogger.Error("TwitchGql", $"QueryFullDropsDashboard retry still missing required data. dashboardHash={dashboardHash}, inventoryHash={inventoryHash}, {DescribeGqlFailure(response, jsonText)}");
+
+                    // Should Twitch start refusing the app client, fall back to the web client rather than load nothing.
+                    if (_app != null)
+                    {
+                        AppLogger.Warn("TwitchGql", "Dashboard load failed with the app client; trying the web client.");
+                        _appSuspendedUntilUtc = DateTimeOffset.UtcNow + _appSuspension;
+                        return await QueryFullDropsDashboardAsync(ct);
+                    }
+
                     throw new InvalidOperationException("Failed integrity, please wait a while and try again.");
                 }
             }
@@ -654,20 +715,7 @@ namespace Core.Services
                     }
                 };
 
-                using HttpRequestMessage request = new(HttpMethod.Post, "https://gql.twitch.tv/gql")
-                {
-                    Content = JsonContent.Create(payload)
-                };
-
-                request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-                if (!string.IsNullOrEmpty(_deviceId))
-                    request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                LogOutgoingRequest("Inventory claimed drops page");
-                HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+                HttpResponseMessage response = await SendGqlAsync(payload, "Inventory claimed drops page", ct);
                 string text = await response.Content.ReadAsStringAsync(ct);
 
                 JsonObject? connection = response.IsSuccessStatusCode
@@ -724,7 +772,7 @@ namespace Core.Services
         public async Task<JsonObject?> QueryInventoryProgressAsync(CancellationToken ct = default)
         {
             // Reuse headers captured during the last full dashboard load; never navigate here during mining.
-            if (string.IsNullOrEmpty(_clientId) || string.IsNullOrEmpty(_integrityToken) || string.IsNullOrEmpty(_accessToken))
+            if (!HasCredentials)
             {
                 AppLogger.Debug("TwitchGql", "QueryInventoryProgress skipped - cached headers unavailable.");
                 return null;
@@ -753,20 +801,7 @@ namespace Core.Services
                 }
             };
 
-            using HttpRequestMessage request = new(HttpMethod.Post, "https://gql.twitch.tv/gql")
-            {
-                Content = JsonContent.Create(payload)
-            };
-
-            request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-            request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-            request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-            if (!string.IsNullOrEmpty(_deviceId))
-                request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-            LogOutgoingRequest("QueryInventoryProgress");
-            HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+            HttpResponseMessage response = await SendGqlAsync(payload, "QueryInventoryProgress", ct);
             string jsonText = await response.Content.ReadAsStringAsync(ct);
 
             AppLogger.Debug("TwitchGql", $"[QueryInventoryProgress] Response body: {jsonText}");
@@ -797,7 +832,7 @@ namespace Core.Services
         {
             try
             {
-                if (string.IsNullOrEmpty(_clientId) || string.IsNullOrEmpty(_integrityToken) || string.IsNullOrEmpty(_accessToken))
+                if (!HasCredentials)
                     return null;
 
                 string hash = await GetPersistedQueryHashAsync("ViewerDropsDashboard", ct);
@@ -815,16 +850,7 @@ namespace Core.Services
                     }
                 ];
 
-                using HttpRequestMessage request = new(HttpMethod.Post, "https://gql.twitch.tv/gql") { Content = JsonContent.Create(payload) };
-                request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-                if (!string.IsNullOrEmpty(_deviceId))
-                    request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                LogOutgoingRequest("QueryAvailableRewardCampaigns");
-                HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+                HttpResponseMessage response = await SendGqlAsync(payload, "QueryAvailableRewardCampaigns", ct);
                 string jsonText = await response.Content.ReadAsStringAsync(ct);
 
                 return response.IsSuccessStatusCode
@@ -849,7 +875,7 @@ namespace Core.Services
 
             try
             {
-                if (string.IsNullOrEmpty(_clientId) || string.IsNullOrEmpty(_integrityToken) || string.IsNullOrEmpty(_accessToken))
+                if (!HasCredentials)
                 {
                     AppLogger.Debug("TwitchGql", "QueryRewardCampaignProgress skipped - headers unavailable.");
                     return null;
@@ -884,16 +910,7 @@ namespace Core.Services
                     }
                 };
 
-                using HttpRequestMessage request = new(HttpMethod.Post, "https://gql.twitch.tv/gql") { Content = JsonContent.Create(payload) };
-                request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-                if (!string.IsNullOrEmpty(_deviceId))
-                    request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                LogOutgoingRequest("QueryRewardCampaignProgress");
-                HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+                HttpResponseMessage response = await SendGqlAsync(payload, "QueryRewardCampaignProgress", ct);
                 string jsonText = await response.Content.ReadAsStringAsync(ct);
                 AppLogger.Debug("TwitchGql", $"[QueryRewardCampaignProgress] Response body: {jsonText}");
 
@@ -925,7 +942,7 @@ namespace Core.Services
         {
             try
             {
-                if (campaignIds.Count == 0 || string.IsNullOrEmpty(_clientId) || string.IsNullOrEmpty(_integrityToken) || string.IsNullOrEmpty(_accessToken))
+                if (campaignIds.Count == 0 || !HasCredentials)
                     return null;
 
                 // The page sends each per-campaign operation as its own request (and several campaigns can share one), so
@@ -971,16 +988,7 @@ namespace Core.Services
                     return null;
                 }
 
-                using HttpRequestMessage request = new(HttpMethod.Post, "https://gql.twitch.tv/gql") { Content = JsonContent.Create(payload) };
-                request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-
-                if (!string.IsNullOrEmpty(_deviceId))
-                    request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                LogOutgoingRequest("QueryRewardCampaignRules");
-                HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+                HttpResponseMessage response = await SendGqlAsync(payload, "QueryRewardCampaignRules", ct);
                 string jsonText = await response.Content.ReadAsStringAsync(ct);
                 AppLogger.Debug("TwitchGql", $"[QueryRewardCampaignRules] Response body: {jsonText}");
 
@@ -1035,7 +1043,7 @@ namespace Core.Services
         /// included in the dictionary.</returns>
         public async Task<Dictionary<string, JsonObject>> QueryDropCampaignDetailsBatchAsync(IReadOnlyList<(string dropID, string channelLogin)> requests, CancellationToken ct = default)
         {
-            if (_clientId == null || _integrityToken == null)
+            if (!HasCredentials)
                 await RefreshHeadersAsync(ct);
 
             // 1. Get the REAL current hash
@@ -1050,25 +1058,10 @@ namespace Core.Services
 
                 JsonArray payload = BuildDropCampaignDetailsPayload(batch, liveHash);
 
-                using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
-                {
-                    Content = JsonContent.Create(payload)
-                };
-
-                request.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                request.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                request.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-                if (!string.IsNullOrEmpty(_deviceId))
-                    request.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                LogOutgoingRequest($"DropCampaignDetails batchStart={i}");
-                HttpResponseMessage response = await _httpClient.SendAsync(request, ct);
+                HttpResponseMessage response = await SendGqlAsync(payload, $"DropCampaignDetails batchStart={i}", ct);
                 string jsonText = await response.Content.ReadAsStringAsync(ct);
 
-                // print the payload as json text for debugging
-                AppLogger.Debug("TwitchGql", request.Content != null
-                    ? await request.Content.ReadAsStringAsync(ct)
-                    : "No request content");
+                AppLogger.Debug("TwitchGql", payload.ToJsonString());
 
                 // print the raw response too, so verbose logs can confirm whether Twitch's DropCampaignDetails
                 // response actually carries per-drop "self" progress/claim data.
@@ -1083,19 +1076,7 @@ namespace Core.Services
                     liveHash = await GetCurrentDropCampaignDetailsHashInternalAsync(allowCached: false, ct);
                     payload = BuildDropCampaignDetailsPayload(batch, liveHash);
 
-                    using HttpRequestMessage retryRequest = new HttpRequestMessage(HttpMethod.Post, "https://gql.twitch.tv/gql")
-                    {
-                        Content = JsonContent.Create(payload)
-                    };
-
-                    retryRequest.Headers.TryAddWithoutValidation("Client-ID", _clientId);
-                    retryRequest.Headers.TryAddWithoutValidation("Client-Integrity", _integrityToken);
-                    retryRequest.Headers.TryAddWithoutValidation("Authorization", _accessToken);
-                    if (!string.IsNullOrEmpty(_deviceId))
-                        retryRequest.Headers.TryAddWithoutValidation("X-Device-Id", _deviceId);
-
-                    LogOutgoingRequest($"DropCampaignDetails retry batchStart={i}");
-                    response = await _httpClient.SendAsync(retryRequest, ct);
+                    response = await SendGqlAsync(payload, $"DropCampaignDetails retry batchStart={i}", ct);
                     jsonText = await response.Content.ReadAsStringAsync(ct);
 
                     if (jsonText.Contains("\"errors\""))
