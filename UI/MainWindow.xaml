@@ -12,7 +12,8 @@
         ResizeMode="CanResizeWithGrip"
         WindowStyle="None"
         Background="{DynamicResource MainBackgroundBrush}"
-        WindowStartupLocation="CenterScreen">
+        WindowStartupLocation="CenterScreen"
+        PreviewKeyDown="Window_PreviewKeyDown">
 
     <WindowChrome.WindowChrome>
         <WindowChrome GlassFrameThickness="1" ResizeBorderThickness="5" CaptionHeight="0"/>
@@ -140,6 +141,71 @@
             <Border Grid.Column="1" Grid.Row="1" Background="{DynamicResource MainBackgroundBrush}">
                 <ContentControl x:Name="MainContent"/>
             </Border>
+
+            <!-- IMAGE LIGHTBOX (enlarged reward images) -->
+            <Grid x:Name="ImageOverlay" Grid.Column="1" Grid.Row="1" Visibility="Collapsed" Opacity="0"
+                  Background="#D9000000" Panel.ZIndex="50"
+                  MouseLeftButtonDown="ImageOverlay_MouseLeftButtonDown">
+                <Border x:Name="ImageOverlayCard" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="40"
+                        CornerRadius="14" Padding="10"
+                        Background="{DynamicResource CardBackgroundBrush}"
+                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                        RenderTransformOrigin="0.5,0.5"
+                        MouseLeftButtonDown="ImageOverlayContent_MouseLeftButtonDown">
+                    <Border.RenderTransform>
+                        <ScaleTransform x:Name="ImageOverlayScale" ScaleX="0.88" ScaleY="0.88"/>
+                    </Border.RenderTransform>
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="40" ShadowDepth="0" Opacity="0.7" Color="Black"/>
+                    </Border.Effect>
+                    <Border CornerRadius="8" ClipToBounds="True">
+                        <Image x:Name="ImageOverlayImage" MaxWidth="512" MaxHeight="512"
+                               Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+                </Border>
+                <Button HorizontalAlignment="Right" VerticalAlignment="Top" Margin="18"
+                        Width="38" Height="38" Cursor="Hand" ToolTip="Close (Esc)" Focusable="False"
+                        Click="ImageOverlayClose_Click">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="BtnRoot" RenderTransformOrigin="0.5,0.5">
+                                <Grid.RenderTransform>
+                                    <ScaleTransform ScaleX="1" ScaleY="1"/>
+                                </Grid.RenderTransform>
+                                <Ellipse x:Name="Bg" Fill="#33FFFFFF" Stroke="#44FFFFFF" StrokeThickness="1"/>
+                                <Path x:Name="Cross" Data="M0,0 L12,12 M12,0 L0,12" Stroke="White" StrokeThickness="2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bg" Property="Fill" Value="#E5484D"/>
+                                    <Setter TargetName="Bg" Property="Stroke" Value="#FF8A8E"/>
+                                    <Trigger.EnterActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="BtnRoot" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.12" Duration="0:0:0.12"/>
+                                                <DoubleAnimation Storyboard.TargetName="BtnRoot" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.12" Duration="0:0:0.12"/>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </Trigger.EnterActions>
+                                    <Trigger.ExitActions>
+                                        <BeginStoryboard>
+                                            <Storyboard>
+                                                <DoubleAnimation Storyboard.TargetName="BtnRoot" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.12"/>
+                                                <DoubleAnimation Storyboard.TargetName="BtnRoot" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.12"/>
+                                            </Storyboard>
+                                        </BeginStoryboard>
+                                    </Trigger.ExitActions>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Bg" Property="Fill" Value="#B83237"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+            </Grid>
 
             <!-- NotifyIcon, that minimizes to system tray -->
             <tb:TaskbarIcon x:Name="MyNotifyIcon" IconSource="/Assets/logo.png" ToolTipText="Stream Drop Collector by tsgsOFFICIAL" Visibility="Collapsed">

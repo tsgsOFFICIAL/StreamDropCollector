@@ -1,4 +1,4 @@
-using UserControl = System.Windows.Controls.UserControl;
+﻿using UserControl = System.Windows.Controls.UserControl;
 
 namespace UI.Controls
 {
@@ -11,6 +11,13 @@ namespace UI.Controls
         public InventoryRewardCard()
         {
             InitializeComponent();
+        }
+
+        private void RewardImage_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        {
+            var url = (sender as RoundedImage)?.SourceUrl;
+            (System.Windows.Window.GetWindow(this) as MainWindow)?.ShowImagePreview(url);
+            e.Handled = true;
         }
     }
 }

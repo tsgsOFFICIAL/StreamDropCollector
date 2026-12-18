@@ -31,7 +31,9 @@
             </Grid.ColumnDefinitions>
 
             <controls:RoundedImage SourceUrl="{Binding ImageUrl}"
-                                   ImageWidth="50" ImageHeight="50" CornerRadius="6"/>
+                                   ImageWidth="50" ImageHeight="50" CornerRadius="6"
+                                   Cursor="Hand" ToolTip="Click to enlarge"
+                                   MouseLeftButtonUp="RewardImage_MouseLeftButtonUp"/>
 
             <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
                 <WrapPanel Orientation="Horizontal">

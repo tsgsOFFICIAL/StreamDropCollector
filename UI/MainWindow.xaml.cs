@@ -93,6 +93,9 @@ namespace UI
         public MainWindow()
         {
             InitializeComponent();
+            System.ComponentModel.DependencyPropertyDescriptor
+                .FromProperty(System.Windows.Controls.Image.SourceProperty, typeof(System.Windows.Controls.Image))
+                .AddValueChanged(ImageOverlayImage, ImageOverlayImage_SourceChanged);
 
             Loaded += OnMainWindowLoaded;
 
@@ -538,6 +541,66 @@ namespace UI
         /// </summary>
         /// <param name="sender"></param>
         /// <param name="e"></param>
+        /// <summary>Shows the enlarged image overlay for the given image URL.</summary>
+        public void ShowImagePreview(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url))
+                return;
+            // Size to the image's native resolution (2x, capped) so small sources aren't blown up into mush.
+            ImageOverlayImage.Width = ImageOverlayImage.Height = 256;
+            ImageEx.SetSourceUrl(ImageOverlayImage, url);
+            ImageOverlay.Visibility = Visibility.Visible;
+
+            var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
+            var pop = new System.Windows.Media.Animation.BackEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut, Amplitude = 0.35 };
+            ImageOverlay.BeginAnimation(OpacityProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(1, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+            ImageOverlayScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleXProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(0.88, 1, TimeSpan.FromMilliseconds(280)) { EasingFunction = pop });
+            ImageOverlayScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleYProperty,
+                new System.Windows.Media.Animation.DoubleAnimation(0.88, 1, TimeSpan.FromMilliseconds(280)) { EasingFunction = pop });
+        }
+
+        private void ImageOverlayImage_SourceChanged(object? sender, EventArgs e)
+        {
+            if (ImageOverlayImage.Source is System.Windows.Media.Imaging.BitmapSource bmp)
+            {
+                double size = Math.Clamp(Math.Max(bmp.PixelWidth, bmp.PixelHeight) * 2.0, 256, 512);
+                ImageOverlayImage.Width = ImageOverlayImage.Height = size;
+            }
+        }
+
+        private void HideImagePreview()
+        {
+            if (ImageOverlay.Visibility != Visibility.Visible)
+                return;
+            var fade = new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(140));
+            fade.Completed += (_, _) =>
+            {
+                if (ImageOverlay.Opacity == 0)
+                    ImageOverlay.Visibility = Visibility.Collapsed;
+            };
+            ImageOverlay.BeginAnimation(OpacityProperty, fade);
+            var shrink = new System.Windows.Media.Animation.DoubleAnimation(0.94, TimeSpan.FromMilliseconds(140));
+            ImageOverlayScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleXProperty, shrink);
+            ImageOverlayScale.BeginAnimation(System.Windows.Media.ScaleTransform.ScaleYProperty, shrink);
+        }
+
+        private void ImageOverlay_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e) => HideImagePreview();
+
+        private void ImageOverlayContent_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e) => e.Handled = true;
+
+        private void ImageOverlayClose_Click(object sender, RoutedEventArgs e) => HideImagePreview();
+
+        private void Window_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (e.Key == System.Windows.Input.Key.Escape && ImageOverlay.Visibility == Visibility.Visible)
+            {
+                HideImagePreview();
+                e.Handled = true;
+            }
+        }
+
         public void OnMaximizeButtonClicked(object sender, RoutedEventArgs e)
         {
             if (WindowState.Equals(WindowState.Maximized))
