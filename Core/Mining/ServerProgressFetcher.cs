@@ -503,7 +503,7 @@ namespace Core.Mining
         /// <remarks>
         /// Kick returns 403 without a Bearer token. The plain credentials-only fetch used elsewhere is not sufficient.
         /// </remarks>
-        private static async Task<string?> FetchKickProgressPayloadAsync(IWebViewHost host, CancellationToken ct)
+        internal static async Task<string?> FetchKickProgressPayloadAsync(IWebViewHost host, CancellationToken ct)
         {
             try
             {

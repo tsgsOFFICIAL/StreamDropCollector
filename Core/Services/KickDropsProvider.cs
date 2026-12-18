@@ -177,28 +177,22 @@ namespace Core.Services
                 }
 
                 // 2. Get progress + claimed status
+                // Kick no longer sends the progress request from any page, so waiting to capture it always times out.
+                // Query the endpoint directly with the session token instead.
                 string rawProgress = string.Empty;
-                const int maxProgressAttempts = 3;
+                const int maxProgressAttempts = 2;
 
                 for (int attempt = 1; attempt <= maxProgressAttempts && string.IsNullOrEmpty(rawProgress); attempt++)
                 {
-                    try
-                    {
-                        rawProgress = await host.CaptureProgressResponseAsync(10000, ct);
-                    }
-                    catch (TimeoutException ex)
-                    {
-                        bool willRetry = attempt < maxProgressAttempts;
-                        AppLogger.Warn("KickDrops", $"Progress capture timed out (attempt {attempt}/{maxProgressAttempts}); {(willRetry ? "forcing refresh and retrying." : "continuing without progress.")} {ex.Message}");
-                        if (willRetry)
-                            await host.ForceRefreshAsync();
-                    }
+                    rawProgress = await Core.Mining.ServerProgressFetcher.FetchKickProgressPayloadAsync(host, ct) ?? string.Empty;
+                    if (string.IsNullOrEmpty(rawProgress))
+                        AppLogger.Warn("KickDrops", $"Progress fetch returned nothing (attempt {attempt}/{maxProgressAttempts}).");
                 }
 
                 // 3. Merge progress into campaigns (skip if no payload was captured).
                 AppLogger.Debug(
                     "KickDrops",
-                    $"Progress capture result rawProgressLength={rawProgress.Length} rawProgressBody={rawProgress}");
+                    $"Progress fetch result rawProgressLength={rawProgress.Length} rawProgressBody={rawProgress}");
 
                 if (!string.IsNullOrEmpty(rawProgress))
                 {
