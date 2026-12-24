@@ -429,7 +429,7 @@ namespace Core.Managers
                 return;
 
             AppLogger.Info("Miner", $"User manually switched to campaign '{campaign.Name}' ({campaign.Id}).");
-            _pinnedCampaignStore.SetCampaignId(campaign.Id);
+            _pinnedCampaignStore.SetCampaignId(campaign.Id, Account.Id);
             await StartMiningStreams(true);
         });
 
@@ -2210,9 +2210,9 @@ namespace Core.Managers
                 EffectivePrioritizeBadges,
                 EffectiveGamePriority);
 
-            // The pin is shared across platforms, and a platform's candidate list (or a retry after a failed stream
-            // check) may legitimately omit it, so only release it once the campaign has nothing left to mine.
-            if (result.PinReleased && _pinnedCampaignStore.CampaignId is string pinnedId)
+            // The pin is shared by all accounts, and a candidate list (or a retry after a failed stream check) may
+            // legitimately omit it, so only the account it was pinned from releases it, once nothing is left to mine.
+            if (result.PinReleased && _pinnedCampaignStore.CampaignId is string pinnedId && _pinnedCampaignStore.CanRelease(Account.Id))
             {
                 bool stillPursuable = Application.Current.Dispatcher.Invoke(() =>
                     ActiveCampaigns.Any(c => c.Id == pinnedId && c.HasProgressToMake(EffectiveAutoClaim)));
