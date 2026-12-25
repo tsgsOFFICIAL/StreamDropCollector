@@ -861,11 +861,20 @@ namespace UI.Accounts
         /// </summary>
         private async Task DiscoverDisplayNameAsync()
         {
+            if (await GetUsernameAsync() is { } name)
+                await Application.Current.Dispatcher.InvokeAsync(() => DisplayName = name);
+        }
+
+        /// <summary>
+        /// Looks up the username of the signed-in platform account, or <see langword="null"/> when it could not be read.
+        /// </summary>
+        public async Task<string?> GetUsernameAsync()
+        {
             try
             {
                 HiddenWebViewHost? host = _host;
                 if (host == null)
-                    return;
+                    return null;
 
                 string? name = null;
 
@@ -895,12 +904,12 @@ namespace UI.Accounts
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(name))
-                    await Application.Current.Dispatcher.InvokeAsync(() => DisplayName = name);
+                return string.IsNullOrWhiteSpace(name) ? null : name;
             }
             catch (Exception ex)
             {
                 AppLogger.Debug("Accounts", $"Display name lookup failed for {Model.Id}: {ex.Message}");
+                return null;
             }
         }
 
