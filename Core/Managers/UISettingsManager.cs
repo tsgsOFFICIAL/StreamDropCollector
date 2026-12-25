@@ -97,6 +97,9 @@ namespace Core.Managers
         private bool _autoUpdate = false;
         private bool _notifyOnNewUpdateAvailable = true;
         private DateTime? _lastUpdateCheck = null;
+        // How often to look whether a Daily or Weekly check is due; also the retry delay after a failed one.
+        private static readonly TimeSpan UpdateDuePollInterval = TimeSpan.FromMinutes(15);
+        private readonly Timer _updateTimer = new Timer(UpdateDuePollInterval.TotalMilliseconds);
         private MiningPriorityMode _miningPriorityMode = MiningPriorityMode.AvailabilityThenProgress;
         private List<string> _twitchGameWhitelistSlugs = new List<string>();
         private List<string> _kickGameWhitelistSlugs = new List<string>();
@@ -716,6 +719,25 @@ namespace Core.Managers
         {
             LoadSettings();
             _ = CheckForUpdatesAsync(); // Fire and forget
+
+            _updateTimer.Elapsed += async (sender, e) => await RunScheduledUpdateCheckAsync();
+            _updateTimer.Start();
+        }
+
+        private async Task RunScheduledUpdateCheckAsync()
+        {
+            // "Every time the app starts" is covered by the constructor, and "Never" has nothing to schedule.
+            if (UpdateFrequency is not (UpdateFrequency.Daily or UpdateFrequency.Weekly))
+                return;
+
+            try
+            {
+                await CheckForUpdatesAsync(true);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("UISettings", $"[Update Check] Scheduled check failed: {ex.Message}");
+            }
         }
 
         private async Task CheckForUpdatesAsync(bool skipLoad = false, bool force = false)
@@ -729,70 +751,9 @@ namespace Core.Managers
                 {
                     TimeSpan timeSinceLastCheck = DateTime.Now - _lastUpdateCheck.Value;
 
-                    switch (UpdateFrequency)
-                    {
-                        case UpdateFrequency.OnLaunch:
-                            // Always check on launch
-                            break;
-                        case UpdateFrequency.Daily:
-                            if (timeSinceLastCheck < TimeSpan.FromDays(1))
-                            {
-                                TimeSpan timeLeft = TimeSpan.FromDays(1) - timeSinceLastCheck;
-
-                                // Create a timer, to check again in "timeLeft" and skip for now
-                                Timer timer = new Timer(timeLeft.TotalMilliseconds);
-
-                                timer.Elapsed += async (sender, e) =>
-                                {
-                                    timer.Stop();
-                                    timer.Dispose();
-                                    try
-                                    {
-                                        await CheckForUpdatesAsync();
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        AppLogger.Warn("UISettings", $"[Update Check] Scheduled check failed: {ex.Message}");
-                                    }
-                                };
-
-                                timer.Start();
-
-                                AppLogger.Debug("UISettings", $"[Update Check] Skipping check. Next check in {timeLeft.TotalHours:F1} hours.");
-
-                                return; // Skip check
-                            }
-                            break;
-                        case UpdateFrequency.Weekly:
-                            if (timeSinceLastCheck < TimeSpan.FromDays(7))
-                            {
-                                TimeSpan timeLeft = TimeSpan.FromDays(7) - timeSinceLastCheck;
-
-                                // Create a timer, to check again in "timeLeft" and skip for now
-                                Timer timer = new Timer(timeLeft.TotalMilliseconds);
-
-                                timer.Elapsed += async (sender, e) =>
-                                {
-                                    timer.Stop();
-                                    timer.Dispose();
-                                    try
-                                    {
-                                        await CheckForUpdatesAsync();
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        AppLogger.Warn("UISettings", $"[Update Check] Scheduled check failed: {ex.Message}");
-                                    }
-                                };
-
-                                timer.Start();
-
-                                AppLogger.Debug("UISettings", $"[Update Check] Skipping check. Next check in {timeLeft.TotalHours:F1} hours.");
-
-                                return; // Skip check
-                            }
-                            break;
-                    }
+                    if ((UpdateFrequency == UpdateFrequency.Daily && timeSinceLastCheck < TimeSpan.FromDays(1)) ||
+                        (UpdateFrequency == UpdateFrequency.Weekly && timeSinceLastCheck < TimeSpan.FromDays(7)))
+                        return; // Not due yet
                 }
 
                 FileVersionInfo localVersionInfo = FileVersionInfo.GetVersionInfo(Utility.GetExePath());
@@ -813,7 +774,6 @@ namespace Core.Managers
                 catch (Exception ex)
                 {
                     AppLogger.Warn("UISettings", $"Update check request failed: {ex.Message}");
-                    UpdateAvailable = false;
                     return;
                 }
 
