@@ -567,6 +567,22 @@ namespace UI.Accounts
         }
 
         /// <summary>
+        /// Whether this account's browser profile holds a login. Also looks for the login cookie, so a login that could
+        /// not be validated (for example because the page did not load) still counts.
+        /// </summary>
+        public async Task<bool> HasLoginAsync()
+        {
+            HiddenWebViewHost? host = _host;
+            if (IsConnected || host == null)
+                return true;
+
+            string? cookie = IsTwitch
+                ? await host.GetCookieValueAsync("https://twitch.tv", "auth-token")
+                : await host.GetCookieValueAsync("https://kick.com", "session_token");
+            return !string.IsNullOrEmpty(cookie);
+        }
+
+        /// <summary>
         /// Asks the user to approve Twitch app access when this account has none. Once dismissed it is not asked again
         /// until the next start or login; drops then load through the web client.
         /// </summary>
