@@ -428,6 +428,10 @@ namespace Core.Managers
             if (campaign == null || _isPaused)
                 return;
 
+            // A deprioritised campaign is left out of the candidates, which would silently ignore the user's choice.
+            // Give it a fresh start instead; it is deprioritised again if Twitch still does not credit it.
+            ClearTwitchCampaignUntracked(campaign.Id);
+
             AppLogger.Info("Miner", $"User manually switched to campaign '{campaign.Name}' ({campaign.Id}).");
             _pinnedCampaignStore.SetCampaignId(campaign.Id);
             await StartMiningStreams(true);
