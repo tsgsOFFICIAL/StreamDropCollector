@@ -108,7 +108,8 @@ namespace UI.Accounts
         /// <summary>
         /// Adds a new account for the platform and opens its login window.
         /// </summary>
-        /// <returns><see langword="false"/> when the user cancelled the high-account-count warning.</returns>
+        /// <returns><see langword="false"/> when no account was added because the user cancelled the high-account-count
+        /// warning or closed the login window without signing in.</returns>
         public async Task<bool> AddAccountAsync(Platform platform)
         {
             if (Sessions.Count >= WarnAccountThreshold
@@ -131,6 +132,15 @@ namespace UI.Accounts
             Save();
 
             await session.LoginAsync();
+
+            // The login window was closed without signing in; an entry without a login would only idle and use data.
+            if (!await session.HasLoginAsync() && Sessions.Contains(session))
+            {
+                AppLogger.Info("Accounts", $"No login for {session.DisplayName}; the new account was not kept.");
+                DeleteAccount(session);
+                return false;
+            }
+
             return true;
         }
 
@@ -148,6 +158,14 @@ namespace UI.Accounts
                 return;
             }
 
+            DeleteAccount(session);
+        }
+
+        /// <summary>
+        /// Removes an account without asking, stopping its session and deleting its browser profile.
+        /// </summary>
+        private void DeleteAccount(AccountSession session)
+        {
             if (SelectedSession == session)
                 SelectedSession = Sessions.FirstOrDefault(s => s != session && s.Enabled);
 
