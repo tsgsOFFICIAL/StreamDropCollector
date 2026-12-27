@@ -48,7 +48,7 @@
 
                     <TextBlock Margin="15,0,0,0" Foreground="#FF6666">
                         <Run Text="Ends "/>
-                        <Run Text="{Binding EndsAt, Mode=OneWay, StringFormat=MMM dd • HH:mm}"/>
+                        <Run Text="{Binding EndsAt.LocalDateTime, Mode=OneWay, StringFormat=MMM dd • HH:mm}"/>
                     </TextBlock>
 
                     <StackPanel Margin="15,0,0,0" VerticalAlignment="Center">
