@@ -313,6 +313,17 @@ namespace UI
             Environment.Exit(0);
         }
         /// <summary>
+        /// Ends the process whichever way the window was closed (the taskbar, Alt+F4, ...), not just from the title bar button.
+        /// </summary>
+        /// <remarks>The hidden browser windows are owned by this window and close with it, so nothing can be mined without it,
+        /// while the explicit shutdown mode would keep the process running.</remarks>
+        /// <param name="e">Event data.</param>
+        protected override void OnClosed(EventArgs e)
+        {
+            base.OnClosed(e);
+            Environment.Exit(0);
+        }
+        /// <summary>
         /// Updates the visibility of the tray icon to reflect the current value of the IsTrayIconVisible property.
         /// </summary>
         /// <remarks>Call this method after changing the IsTrayIconVisible property to ensure the tray
