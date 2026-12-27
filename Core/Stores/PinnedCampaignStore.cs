@@ -28,6 +28,12 @@ namespace Core.Stores
         public string? CampaignId { get; private set; }
 
         /// <summary>
+        /// Gets the id of the account the campaign was pinned from, or <see langword="null"/> when none is pinned or the
+        /// pin was saved by a version that did not record it.
+        /// </summary>
+        public string? AccountId { get; private set; }
+
+        /// <summary>
         /// Creates a store that loads any existing pin from the default app-data path.
         /// </summary>
         public PinnedCampaignStore()
@@ -49,9 +55,11 @@ namespace Core.Stores
         /// Updates the pinned campaign id and persists the change.
         /// </summary>
         /// <param name="campaignId">Campaign id to pin, or <see langword="null"/> to clear the pin.</param>
-        public void SetCampaignId(string? campaignId)
+        /// <param name="accountId">Id of the account the campaign is pinned from.</param>
+        public void SetCampaignId(string? campaignId, string? accountId = null)
         {
             CampaignId = campaignId;
+            AccountId = campaignId == null ? null : accountId;
             Save();
         }
 
@@ -59,6 +67,13 @@ namespace Core.Stores
         /// Clears the pinned campaign id and persists the change.
         /// </summary>
         public void Clear() => SetCampaignId(null);
+
+        /// <summary>
+        /// Whether the given account may release the pin. Other accounts have their own inventories, so the pinned
+        /// campaign missing from (or finished in) theirs says nothing about the account it was pinned from.
+        /// </summary>
+        /// <param name="accountId">Id of the account that wants to release the pin.</param>
+        public bool CanRelease(string accountId) => AccountId == null || AccountId == accountId;
 
         private void Load()
         {
@@ -73,6 +88,7 @@ namespace Core.Stores
                 if (entry != null && !string.IsNullOrWhiteSpace(entry.CampaignId))
                 {
                     CampaignId = entry.CampaignId;
+                    AccountId = entry.AccountId;
                     AppLogger.Debug("Inventory", $"[PinnedCampaign] Restored pinned campaign '{CampaignId}' from disk.");
                 }
             }
@@ -91,7 +107,7 @@ namespace Core.Stores
                     Directory.CreateDirectory(directory);
 
                 string json = JsonSerializer.Serialize(
-                    new PinnedCampaignCacheEntry { CampaignId = CampaignId },
+                    new PinnedCampaignCacheEntry { CampaignId = CampaignId, AccountId = AccountId },
                     new JsonSerializerOptions { WriteIndented = true });
 
                 File.WriteAllText(_filePath, json, Encoding.UTF8);
@@ -105,6 +121,8 @@ namespace Core.Stores
         private sealed class PinnedCampaignCacheEntry
         {
             public string? CampaignId { get; set; }
+
+            public string? AccountId { get; set; }
         }
     }
 }
