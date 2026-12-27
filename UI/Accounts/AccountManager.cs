@@ -108,7 +108,8 @@ namespace UI.Accounts
         /// <summary>
         /// Adds a new account for the platform and opens its login window.
         /// </summary>
-        /// <returns><see langword="false"/> when the user cancelled the high-account-count warning.</returns>
+        /// <returns><see langword="false"/> when no account was added because the user cancelled the high-account-count
+        /// warning or signed in to an account that is already in the list.</returns>
         public async Task<bool> AddAccountAsync(Platform platform)
         {
             if (Sessions.Count >= WarnAccountThreshold
@@ -131,6 +132,23 @@ namespace UI.Accounts
             Save();
 
             await session.LoginAsync();
+
+            if (session.IsConnected
+                && await session.GetUsernameAsync() is { } username
+                && Sessions.Contains(session)
+                && Sessions.Any(s => s != session && s.Model.Platform == platform
+                    && string.Equals(s.DisplayName, username, StringComparison.OrdinalIgnoreCase)))
+            {
+                AppLogger.Info("Accounts", $"{username} ({platform}) is already in the list; the new account was not kept.");
+                DeleteAccount(session);
+                MessageBox.Show(
+                    $"{username} ({platform}) is already in your accounts, so it was not added again.",
+                    "Account already added",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+                return false;
+            }
+
             return true;
         }
 
@@ -148,6 +166,14 @@ namespace UI.Accounts
                 return;
             }
 
+            DeleteAccount(session);
+        }
+
+        /// <summary>
+        /// Removes an account without asking, stopping its session and deleting its browser profile.
+        /// </summary>
+        private void DeleteAccount(AccountSession session)
+        {
             if (SelectedSession == session)
                 SelectedSession = Sessions.FirstOrDefault(s => s != session && s.Enabled);
 
